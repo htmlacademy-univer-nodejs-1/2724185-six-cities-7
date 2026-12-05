@@ -16,7 +16,7 @@ Content-Type: application/json
 
 ### Загрузка аватара (REST Client для VS Code)
 # @name uploadAvatar
-POST {{baseUrl}}/api/users/{{login.response.body.id}}/avatar
+POST {{baseUrl}}/api/users/avatar
 Authorization: Bearer {{login.response.body.token}}
 Content-Type: multipart/form-data; boundary=SixCitiesBoundary
 

@@ -1,12 +1,11 @@
 import type {Config} from '../../shared/libs/config/config.interface.js';
-import {ValidateObjectIdMiddleware} from '../../shared/libs/rest/middleware/validate-object-id.middleware.js';
-import {DocumentExistsMiddleware} from '../../shared/libs/rest/middleware/document-exists.middleware.js';
 import {UploadFileMiddleware} from '../../shared/libs/rest/middleware/upload-file.middleware.js';
 import {inject, injectable} from 'inversify';
 import type {Request, Response} from 'express';
 import type {ParamsDictionary} from 'express-serve-static-core';
 import {plainToInstance} from 'class-transformer';
 import {StatusCodes} from 'http-status-codes';
+import {AuthenticateMiddleware, getAuthenticatedUser, type AuthLocals} from '../../shared/libs/rest/middleware/authenticate.middleware.js';
 import {ValidateBodyMiddleware} from '../../shared/libs/rest/middleware/validate-body.middleware.js';
 import {createUserSchema, loginSchema} from '../../shared/libs/rest/validation-schemas.js';
 import {Controller} from '../../shared/libs/rest/controller.js';
@@ -28,13 +27,13 @@ export class UserController extends Controller {
     @inject(Component.AuthService) private readonly auth: AuthService,
   ) {
     super();
-    this.addRoute({method: 'post', path: '/:userId/avatar', handler: this.uploadAvatar, middlewares: [
-      new ValidateObjectIdMiddleware('userId'),
+    const requireAuth = new AuthenticateMiddleware(auth);
+    this.addRoute({method: 'post', path: '/avatar', handler: this.uploadAvatar, middlewares: [
+      requireAuth,
       new UploadFileMiddleware(config.get('uploadDirectory'), 'avatar', ['image/jpeg', 'image/png'], 1024 * 1024),
-      new DocumentExistsMiddleware(this.users, 'userId', 'User'),
     ]});
     this.addRoute({method: 'post', path: '/register', handler: this.create, middlewares: [new ValidateBodyMiddleware(createUserSchema)]});
-    this.addRoute({method: 'get', path: '/login', handler: this.checkAuth});
+    this.addRoute({method: 'get', path: '/login', handler: this.checkAuth, middlewares: [requireAuth]});
     this.addRoute({method: 'post', path: '/login', handler: this.login, middlewares: [new ValidateBodyMiddleware(loginSchema)]});
   }
 
@@ -64,14 +63,11 @@ export class UserController extends Controller {
     if (!user || !verifyPassword(password, user.password)) {
       throw new HttpError(StatusCodes.UNAUTHORIZED, 'Invalid email or password');
     }
-    this.ok(response, {...this.serialize(user), token: this.auth.createToken(user.id)});
+    this.ok(response, {...this.serialize(user), token: await this.auth.createToken(user.id)});
   }
 
-  private async uploadAvatar(request: Request, response: Response): Promise<void> {
-    const user = await this.auth.requireUser(request);
-    if (user.id !== request.params.userId) {
-      throw new HttpError(StatusCodes.FORBIDDEN, 'Only the profile owner can upload an avatar');
-    }
+  private async uploadAvatar(request: Request, response: Response<unknown, AuthLocals>): Promise<void> {
+    const user = getAuthenticatedUser(response);
     const file = request.file as Express.Multer.File;
     const updated = await this.users.updateAvatar(user.id, `/uploads/${file.filename}`);
     if (!updated) {
@@ -80,7 +76,7 @@ export class UserController extends Controller {
     this.ok(response, this.serialize(updated));
   }
 
-  private async checkAuth(request: Request, response: Response): Promise<void> {
-    this.ok(response, this.serialize(await this.auth.getCurrentOrAnonymous(request)));
+  private checkAuth(_request: Request, response: Response<unknown, AuthLocals>): void {
+    this.ok(response, this.serialize(getAuthenticatedUser(response)));
   }
 }

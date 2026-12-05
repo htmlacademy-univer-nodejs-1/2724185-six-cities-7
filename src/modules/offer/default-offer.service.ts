@@ -4,6 +4,7 @@ import type {CityName} from '../../types/index.js';
 import {Component} from '../../shared/types/component.js';
 import type {CommentModelType} from '../comment/comment.model.js';
 import type {UserService} from '../user/user-service.interface.js';
+import type {UserDocument} from '../user/user.model.js';
 import type {CreateOfferDto} from './dto/create-offer.dto.js';
 import type {UpdateOfferDto} from './dto/update-offer.dto.js';
 import type {OfferDocument, OfferModelType} from './offer.model.js';
@@ -29,14 +30,8 @@ export class DefaultOfferService implements OfferService {
     return this.offerModel.find({'city.name': city, isPremium: true}).limit(3).exec();
   }
 
-  public async findFavorites(userId: string): Promise<OfferDocument[]> {
-    const user = await this.userService.findById(userId);
-
-    if (!user) {
-      return [];
-    }
-
-    return this.offerModel.find({_id: {$in: user.favoriteOffers}}).exec();
+  public async findFavorites(offerIds: Types.ObjectId[]): Promise<OfferDocument[]> {
+    return this.offerModel.find({_id: {$in: offerIds}}).exec();
   }
 
   public async create(data: CreateOfferDto): Promise<OfferDocument> {
@@ -51,14 +46,12 @@ export class DefaultOfferService implements OfferService {
     return this.offerModel.findByIdAndDelete(id).exec();
   }
 
-  public async addToFavorites(userId: string, offerId: Types.ObjectId): Promise<OfferDocument | null> {
-    await this.userService.addFavoriteOffer(userId, offerId);
-    return this.findById(offerId.toString());
+  public async addToFavorites(userId: string, offerId: Types.ObjectId): Promise<UserDocument | null> {
+    return this.userService.addFavoriteOffer(userId, offerId);
   }
 
-  public async removeFromFavorites(userId: string, offerId: Types.ObjectId): Promise<OfferDocument | null> {
-    await this.userService.removeFavoriteOffer(userId, offerId);
-    return this.findById(offerId.toString());
+  public async removeFromFavorites(userId: string, offerId: Types.ObjectId): Promise<UserDocument | null> {
+    return this.userService.removeFavoriteOffer(userId, offerId);
   }
 
   public async recalculateRatingAndCommentCount(offerId: string): Promise<void> {

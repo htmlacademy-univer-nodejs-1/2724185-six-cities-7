@@ -34,10 +34,17 @@ const logger = {error() {}};
 
 test('avatar upload, static download, validation, authorization and cleanup', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'six-cities-upload-'));
-  let reads = 0;
+  const updatedIds = [];
+  const otherUser = {...user, id: missingId};
+  const profiles = new Map([[userId, user], [missingId, otherUser]]);
   const users = {
-    async findById(id) {reads++; return id === userId ? user : null;},
-    async updateAvatar(id, avatarPath) {assert.equal(id, userId); user.avatarPath = avatarPath; return user;},
+    async findById(id) {return profiles.get(id) ?? null;},
+    async updateAvatar(id, avatarPath) {
+      updatedIds.push(id);
+      const profile = profiles.get(id);
+      profile.avatarPath = avatarPath;
+      return profile;
+    },
   };
   const config = {get(key) {return key === 'uploadDirectory' ? directory : 'test-secret';}};
   const auth = new AuthService(config, users);
@@ -46,11 +53,12 @@ test('avatar upload, static download, validation, authorization and cleanup', as
   app.use('/uploads', express.static(directory));
   app.use(createExceptionFilter(logger));
   const server = await start(app);
-  const upload = (id, body, token = auth.createToken(userId)) => fetch(`${server.url}/api/users/${id}/avatar`, {
+  const userToken = await auth.createToken(userId);
+  const upload = (body, token = userToken) => fetch(`${server.url}/api/users/avatar`, {
     method: 'POST', body, headers: token ? {Authorization: `Bearer ${token}`} : {},
   });
   try {
-    const response = await upload(userId, form());
+    const response = await upload(form());
     assert.equal(response.status, 200);
     const result = await response.json();
     assert.match(result.avatarPath, /^\/uploads\/[\w-]{21}\.jpg$/);
@@ -59,25 +67,23 @@ test('avatar upload, static download, validation, authorization and cleanup', as
     assert.equal(download.status, 200);
     assert.match(download.headers.get('content-type'), /image\/jpeg/);
     assert.deepEqual(Buffer.from(await download.arrayBuffer()), await readFile(join(directory, result.avatarPath.split('/').pop())));
-    assert.equal((await upload(userId, form('image/png'))).status, 200);
-    const before = reads;
-    for (const [id, body, status] of [
-      ['invalid', form(), 400],
-      [userId, form('text/html'), 400],
-      [userId, form('image/jpeg', 1024 * 1024 + 1), 413],
-      [userId, form('image/jpeg', 10, 'wrong'), 400],
-      [userId, new FormData(), 400],
+    const otherResult = await upload(form('image/png'), await auth.createToken(missingId));
+    assert.equal(otherResult.status, 200);
+    assert.equal((await otherResult.json()).id, missingId);
+    assert.equal(user.avatarPath, result.avatarPath);
+    for (const [body, status] of [
+      [form('text/html'), 400],
+      [form('image/jpeg', 1024 * 1024 + 1), 413],
+      [form('image/jpeg', 10, 'wrong'), 400],
+      [new FormData(), 400],
     ]) {
-      assert.equal((await upload(id, body)).status, status);
+      assert.equal((await upload(body)).status, status);
     }
-    assert.equal(reads, before, 'invalid input must not reach the database');
-    assert.equal((await upload(missingId, form())).status, 404);
-    assert.equal((await upload(userId, form(), null)).status, 401);
-    // A different authenticated user cannot replace this user's avatar.
-    users.findById = async (id) => ({...user, id});
-    assert.equal((await upload(userId, form(), auth.createToken(missingId))).status, 403);
-    users.findById = async () => {throw new Error('Database unavailable');};
-    assert.equal((await upload(userId, form())).status, 500);
+    assert.equal((await upload(form(), await auth.createToken('000000000000000000000004'))).status, 401);
+    assert.equal((await upload(form(), null)).status, 401);
+    assert.deepEqual(updatedIds, [userId, missingId]);
+    users.updateAvatar = async () => {throw new Error('Database unavailable');};
+    assert.equal((await upload(form())).status, 500);
     // finish listeners remove uploads rejected after multipart processing.
     for (let attempt = 0; attempt < 20 && (await readdir(directory)).length > 2; attempt++) {
       await new Promise((resolve) => setTimeout(resolve, 10));
@@ -92,10 +98,12 @@ test('avatar upload, static download, validation, authorization and cleanup', as
 test('offer and comment routes check existence after input validation', async () => {
   let reads = 0;
   const offers = {async findById() {reads++; return null;}};
+  const auth = new AuthService({get() {return 'test-secret';}}, {async findById() {return user;}});
+  const headers = {'Content-Type': 'application/json', Authorization: `Bearer ${await auth.createToken(userId)}`};
   const app = express();
   app.use(express.json());
-  app.use('/api/offers', new CommentController({}, offers, {}, {}).router);
-  app.use('/api/offers', new OfferController(offers, {}, {}).router);
+  app.use('/api/offers', new CommentController({}, offers, {}, auth).router);
+  app.use('/api/offers', new OfferController(offers, {}, auth).router);
   app.use(createExceptionFilter(logger));
   const server = await start(app);
   try {
@@ -105,14 +113,14 @@ test('offer and comment routes check existence after input validation', async ()
       ['POST', '/comments', {text: 'A sufficiently long comment to validate.', rating: 4}],
     ]) {
       const response = await fetch(`${server.url}/api/offers/${missingId}${suffix}`, {
-        method, headers: {'Content-Type': 'application/json'}, body: body && JSON.stringify(body),
+        method, headers, body: body && JSON.stringify(body),
       });
       assert.equal(response.status, 404, `${method} ${suffix}: ${await response.text()}`);
     }
     assert.equal(reads, 7);
     for (const [id, body] of [['invalid', {title: 'Updated offer title'}], [missingId, {rentPrice: -1}]]) {
       assert.equal((await fetch(`${server.url}/api/offers/${id}`, {
-        method: 'PATCH', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body),
+        method: 'PATCH', headers, body: JSON.stringify(body),
       })).status, 400);
     }
     assert.equal(reads, 7);

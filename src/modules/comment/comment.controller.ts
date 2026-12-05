@@ -5,6 +5,7 @@ import type {Request, Response} from 'express';
 import {plainToInstance} from 'class-transformer';
 import {Component} from '../../shared/types/component.js';
 import {Controller} from '../../shared/libs/rest/controller.js';
+import {AuthenticateMiddleware, getAuthenticatedUser, type AuthLocals} from '../../shared/libs/rest/middleware/authenticate.middleware.js';
 import {ValidateObjectIdMiddleware} from '../../shared/libs/rest/middleware/validate-object-id.middleware.js';
 import {ValidateBodyMiddleware} from '../../shared/libs/rest/middleware/validate-body.middleware.js';
 import {createCommentSchema} from '../../shared/libs/rest/validation-schemas.js';
@@ -21,11 +22,13 @@ export class CommentController extends Controller {
     @inject(Component.CommentService) private readonly comments: CommentService,
     @inject(Component.OfferService) private readonly offers: OfferService,
     @inject(Component.UserService) private readonly users: UserService,
-    @inject(Component.AuthService) private readonly auth: AuthService,
+    @inject(Component.AuthService) auth: AuthService,
   ) {
     super();
-    this.addRoute({method: 'get', path: '/:offerId/comments', handler: this.index, middlewares: [new ValidateObjectIdMiddleware('offerId'), new DocumentExistsMiddleware(this.offers, 'offerId', 'Offer')]});
-    this.addRoute({method: 'post', path: '/:offerId/comments', handler: this.create, middlewares: [new ValidateObjectIdMiddleware('offerId'), new ValidateBodyMiddleware(createCommentSchema), new DocumentExistsMiddleware(this.offers, 'offerId', 'Offer')]});
+    const validateOfferId = new ValidateObjectIdMiddleware('offerId');
+    const offerExists = new DocumentExistsMiddleware(this.offers, 'offerId', 'Offer');
+    this.addRoute({method: 'get', path: '/:offerId/comments', handler: this.index, middlewares: [validateOfferId, offerExists]});
+    this.addRoute({method: 'post', path: '/:offerId/comments', handler: this.create, middlewares: [new AuthenticateMiddleware(auth), validateOfferId, new ValidateBodyMiddleware(createCommentSchema), offerExists]});
   }
 
   private async serialize(comment: CommentDocument): Promise<object> {
@@ -41,9 +44,9 @@ export class CommentController extends Controller {
     this.ok(response, await Promise.all((await this.comments.findByOfferId(request.params.offerId)).map((comment) => this.serialize(comment))));
   }
 
-  private async create(request: Request, response: Response): Promise<void> {
+  private async create(request: Request, response: Response<unknown, AuthLocals & {offerId?: OfferDocument}>): Promise<void> {
     const offer = response.locals.offerId as OfferDocument;
-    const user = await this.auth.getCurrentOrAnonymous(request);
+    const user = getAuthenticatedUser(response);
     const comment = await this.comments.create({text: request.body.text, rating: request.body.rating, author: user._id, offer: offer._id});
     this.created(response, await this.serialize(comment));
   }

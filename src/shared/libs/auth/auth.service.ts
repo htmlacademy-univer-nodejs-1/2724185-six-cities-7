@@ -1,6 +1,5 @@
 import {inject, injectable} from 'inversify';
-import type {Request} from 'express';
-import jwt from 'jsonwebtoken';
+import {jwtVerify, SignJWT} from 'jose';
 import {StatusCodes} from 'http-status-codes';
 import type {Config} from '../config/config.interface.js';
 import {HttpError} from '../rest/exception-filter.js';
@@ -10,28 +9,29 @@ import type {UserDocument} from '../../../modules/user/user.model.js';
 
 @injectable()
 export class AuthService {
-  constructor(
-    @inject(Component.Config) private readonly config: Config,
-    @inject(Component.UserService) private readonly users: UserService,
-  ) {}
+  private readonly signingKey: Uint8Array;
 
-  public createToken(userId: string): string {
-    return jwt.sign({}, this.config.get('jwtSecret'), {subject: userId, expiresIn: '1d', algorithm: 'HS256'});
+  constructor(
+    @inject(Component.Config) config: Config,
+    @inject(Component.UserService) private readonly users: UserService,
+  ) {
+    this.signingKey = new TextEncoder().encode(config.get('jwtSecret'));
   }
 
-  public async getUser(request: Request, required = true): Promise<UserDocument | null> {
-    const header = request.get('Authorization');
-    if (!header && !required) {
-      return null;
-    }
-    const match = header?.match(/^Bearer\s+(\S+)$/i);
-    if (!match) {
-      throw new HttpError(StatusCodes.UNAUTHORIZED, 'Authentication required');
-    }
+  public createToken(userId: string): Promise<string> {
+    return new SignJWT({})
+      .setProtectedHeader({alg: 'HS256'})
+      .setSubject(userId)
+      .setIssuedAt()
+      .setExpirationTime('1d')
+      .sign(this.signingKey);
+  }
+
+  public async verifyToken(token: string): Promise<UserDocument> {
     let userId: string;
     try {
-      const payload = jwt.verify(match[1], this.config.get('jwtSecret'), {algorithms: ['HS256']});
-      if (typeof payload === 'string' || !payload.sub || !/^[a-f\d]{24}$/i.test(payload.sub)) {
+      const {payload} = await jwtVerify(token, this.signingKey, {algorithms: ['HS256'], requiredClaims: ['sub', 'exp']});
+      if (typeof payload.sub !== 'string' || !/^[a-f\d]{24}$/i.test(payload.sub)) {
         throw new Error('Invalid token');
       }
       userId = payload.sub;
@@ -41,18 +41,6 @@ export class AuthService {
     const user = await this.users.findById(userId);
     if (!user) {
       throw new HttpError(StatusCodes.UNAUTHORIZED, 'Invalid token');
-    }
-    return user;
-  }
-
-  public async getCurrentOrAnonymous(request: Request): Promise<UserDocument> {
-    return await this.getUser(request, false) ?? this.users.getAnonymous();
-  }
-
-  public async requireUser(request: Request): Promise<UserDocument> {
-    const user = await this.getUser(request);
-    if (!user) {
-      throw new HttpError(StatusCodes.UNAUTHORIZED, 'Authentication required');
     }
     return user;
   }
