@@ -48,11 +48,15 @@ const offerSchema = new Schema<OfferEntity>({
   },
   author: {type: Schema.Types.ObjectId, ref: 'User', required: true},
   commentCount: {type: Number, required: true},
+  deletedAt: {type: Date},
   location: {type: locationSchema, required: true},
 }, {
   collection: 'offers',
   timestamps: true,
 });
+
+offerSchema.index({publicationDate: -1, _id: -1});
+offerSchema.index({'city.name': 1, isPremium: 1, publicationDate: -1, _id: -1});
 
 export type OfferDocument = HydratedDocument<OfferEntity>;
 export type OfferModelType = Model<OfferEntity>;

@@ -8,19 +8,20 @@ import {DocumentExistsMiddleware} from '../../shared/libs/rest/middleware/docume
 import {ValidateParamsMiddleware} from '../../shared/libs/rest/middleware/validate-params.middleware.js';
 import {ValidateBodyMiddleware} from '../../shared/libs/rest/middleware/validate-body.middleware.js';
 import {ValidateObjectIdMiddleware} from '../../shared/libs/rest/middleware/validate-object-id.middleware.js';
-import {cityParamsSchema, createOfferSchema, updateOfferSchema} from '../../shared/libs/rest/validation-schemas.js';
+import {cityParamsSchema, createOfferSchema, offerLimitSchema, updateOfferSchema} from '../../shared/libs/rest/validation-schemas.js';
 import {Controller} from '../../shared/libs/rest/controller.js';
 import {HttpError} from '../../shared/libs/rest/exception-filter.js';
+import {CITY_LOCATIONS} from '../../shared/constants/cities.js';
 import type {AuthService} from '../../shared/libs/auth/auth.service.js';
 import {Component} from '../../shared/types/component.js';
 import type {CityName} from '../../types/index.js';
 import type {UserService} from '../user/user-service.interface.js';
 import type {UserDocument} from '../user/user.model.js';
 import type {CreateOfferRequestDto} from './dto/create-offer-request.dto.js';
-import type {UpdateOfferDto} from './dto/update-offer.dto.js';
 import type {OfferService} from './offer-service.interface.js';
 import type {OfferDocument} from './offer.model.js';
 import {OfferRdo} from './rdo/offer.rdo.js';
+import {OfferListItemRdo} from './rdo/offer-list-item.rdo.js';
 
 type OfferLocals = AuthLocals & {offerId?: OfferDocument};
 
@@ -36,6 +37,9 @@ export class OfferController extends Controller {
     const optionalAuth = new AuthenticateMiddleware(auth, false);
     const validateOfferId = new ValidateObjectIdMiddleware('offerId');
     const offerExists = new DocumentExistsMiddleware(this.offers, 'offerId', 'Offer');
+    const offerToDeleteExists = new DocumentExistsMiddleware(
+      {findById: (id) => this.offers.findByIdForDeletion(id)}, 'offerId', 'Offer',
+    );
 
     this.addRoute({method: 'get', path: '/', handler: this.index, middlewares: [optionalAuth]});
     this.addRoute({method: 'post', path: '/', handler: this.create, middlewares: [requireAuth, new ValidateBodyMiddleware(createOfferSchema)]});
@@ -43,9 +47,20 @@ export class OfferController extends Controller {
     this.addRoute({method: 'get', path: '/premium/:cityName', handler: this.premium, middlewares: [optionalAuth, new ValidateParamsMiddleware(cityParamsSchema)]});
     this.addRoute({method: 'get', path: '/:offerId', handler: this.show, middlewares: [optionalAuth, validateOfferId, offerExists]});
     this.addRoute({method: 'patch', path: '/:offerId', handler: this.update, middlewares: [requireAuth, validateOfferId, new ValidateBodyMiddleware(updateOfferSchema), offerExists]});
-    this.addRoute({method: 'delete', path: '/:offerId', handler: this.delete, middlewares: [requireAuth, validateOfferId, offerExists]});
+    this.addRoute({method: 'delete', path: '/:offerId', handler: this.delete, middlewares: [requireAuth, validateOfferId, offerToDeleteExists]});
     this.addRoute({method: 'post', path: '/:offerId/favorite', handler: this.addFavorite, middlewares: [requireAuth, validateOfferId, offerExists]});
     this.addRoute({method: 'delete', path: '/:offerId/favorite', handler: this.removeFavorite, middlewares: [requireAuth, validateOfferId, offerExists]});
+  }
+
+  private serializeList(offers: OfferDocument[], user: UserDocument | undefined): OfferListItemRdo[] {
+    const favorites = new Set(user?.favoriteOffers.map((id) => id.toString()));
+    return offers.map((offer) => plainToInstance(OfferListItemRdo, this.responseData(offer, favorites.has(offer.id)), {excludeExtraneousValues: true}));
+  }
+
+  private responseData(offer: OfferDocument, isFavorite: boolean) {
+    const city = {name: offer.city.name, location: CITY_LOCATIONS[offer.city.name]};
+    const rating = Math.max(1, Math.min(5, Math.round(offer.rating * 10) / 10));
+    return {...offer.toObject(), id: offer.id, city, rating, isFavorite};
   }
 
   private async serialize(offer: OfferDocument, user: UserDocument | undefined): Promise<OfferRdo> {
@@ -54,7 +69,7 @@ export class OfferController extends Controller {
       throw new Error(`Author not found for offer ${offer.id}`);
     }
     const isFavorite = user?.favoriteOffers.some((id) => id.toString() === offer.id) ?? false;
-    return plainToInstance(OfferRdo, {...offer.toObject(), id: offer.id, isFavorite, author: {...author.toObject(), id: author.id}}, {excludeExtraneousValues: true});
+    return plainToInstance(OfferRdo, {...this.responseData(offer, isFavorite), author: {...author.toObject(), id: author.id}}, {excludeExtraneousValues: true});
   }
 
   private ensureAuthor(offer: OfferDocument, user: UserDocument): void {
@@ -63,14 +78,18 @@ export class OfferController extends Controller {
     }
   }
 
-  private async index(_request: Request, response: Response<unknown, AuthLocals>): Promise<void> {
+  private async index(request: Request, response: Response<unknown, AuthLocals>): Promise<void> {
     const {user} = response.locals;
-    this.ok(response, await Promise.all((await this.offers.find()).map((offer) => this.serialize(offer, user))));
+    const {error, value: limit} = offerLimitSchema.validate(request.query.limit, {convert: false});
+    if (error) {
+      throw new HttpError(StatusCodes.BAD_REQUEST, 'limit must be a positive integer');
+    }
+    this.ok(response, this.serializeList(await this.offers.find(limit === undefined ? undefined : Number(limit)), user));
   }
 
   private async premium(request: Request, response: Response<unknown, AuthLocals>): Promise<void> {
     const {user} = response.locals;
-    this.ok(response, await Promise.all((await this.offers.findPremiumByCity(request.params.cityName as CityName)).map((offer) => this.serialize(offer, user))));
+    this.ok(response, this.serializeList(await this.offers.findPremiumByCity(request.params.cityName as CityName), user));
   }
 
   private async show(_request: Request, response: Response<unknown, OfferLocals>): Promise<void> {
@@ -80,17 +99,17 @@ export class OfferController extends Controller {
 
   private async create(request: Request<ParamsDictionary, unknown, CreateOfferRequestDto>, response: Response<unknown, AuthLocals>): Promise<void> {
     const user = getAuthenticatedUser(response);
-    const {title, description, city, previewImage, images, isPremium, housingType, roomCount, guestCount, rentPrice, amenities, location} = request.body;
-    const offer = await this.offers.create({title, description, city, previewImage, images, isPremium, housingType, roomCount, guestCount, rentPrice, amenities, location, publicationDate: new Date(), author: user._id});
+    const {publicationDate, ...fields} = request.body;
+    const offer = await this.offers.create({...fields, publicationDate: publicationDate ? new Date(publicationDate) : new Date(), author: user._id});
     this.created(response, await this.serialize(offer, user));
   }
 
-  private async update(request: Request<ParamsDictionary, unknown, UpdateOfferDto>, response: Response<unknown, OfferLocals>): Promise<void> {
+  private async update(request: Request<ParamsDictionary, unknown, Partial<CreateOfferRequestDto>>, response: Response<unknown, OfferLocals>): Promise<void> {
     const user = getAuthenticatedUser(response);
     const offer = response.locals.offerId as OfferDocument;
     this.ensureAuthor(offer, user);
-    const {title, description, city, previewImage, images, isPremium, housingType, roomCount, guestCount, rentPrice, amenities, location} = request.body;
-    const updates = Object.fromEntries(Object.entries({title, description, city, previewImage, images, isPremium, housingType, roomCount, guestCount, rentPrice, amenities, location}).filter(([, value]) => value !== undefined));
+    const {publicationDate, ...fields} = request.body;
+    const updates = publicationDate ? {...fields, publicationDate: new Date(publicationDate)} : fields;
     const updated = await this.offers.updateById(offer.id, updates);
     if (!updated) {
       throw new HttpError(StatusCodes.NOT_FOUND, 'Offer not found');
@@ -109,7 +128,7 @@ export class OfferController extends Controller {
 
   private async favorites(_request: Request, response: Response<unknown, AuthLocals>): Promise<void> {
     const user = getAuthenticatedUser(response);
-    this.ok(response, await Promise.all((await this.offers.findFavorites(user.favoriteOffers)).map((offer) => this.serialize(offer, user))));
+    this.ok(response, this.serializeList(await this.offers.findFavorites(user.favoriteOffers), user));
   }
 
   private async addFavorite(_request: Request, response: Response<unknown, OfferLocals>): Promise<void> {
@@ -118,6 +137,10 @@ export class OfferController extends Controller {
     const updatedUser = await this.offers.addToFavorites(user.id, offer._id);
     if (!updatedUser) {
       throw new HttpError(StatusCodes.UNAUTHORIZED, 'Invalid token');
+    }
+    if (!await this.offers.findById(offer.id)) {
+      await this.offers.removeFromFavorites(user.id, offer._id);
+      throw new HttpError(StatusCodes.NOT_FOUND, 'Offer not found');
     }
     this.ok(response, await this.serialize(offer, updatedUser));
   }

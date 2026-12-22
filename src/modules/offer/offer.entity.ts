@@ -4,6 +4,7 @@ export interface OfferEntity extends CreateOfferDto {
   commentCount: number;
   isFavorite: boolean;
   rating: number;
+  deletedAt?: Date;
   createdAt: Date;
   updatedAt: Date;
 }

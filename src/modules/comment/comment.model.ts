@@ -12,6 +12,8 @@ const commentSchema = new Schema<CommentEntity>({
   timestamps: true,
 });
 
+commentSchema.index({offer: 1, publicationDate: -1, _id: -1});
+
 export type CommentDocument = HydratedDocument<CommentEntity>;
 export type CommentModelType = Model<CommentEntity>;
 

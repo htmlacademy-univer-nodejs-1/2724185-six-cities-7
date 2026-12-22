@@ -9,7 +9,7 @@ const HELP_MESSAGE = `
 Команды:
   --help                      Печатает этот текст
   --version                   Выводит номер версии
-  --import <path> <db-uri>    Импортирует данные из TSV в MongoDB
+  --import <path>            Импортирует данные из TSV в MongoDB (подключение через DB_URI)
   --generate <n> <path> <url> Генерирует тестовые данные в формате TSV
 `;
 

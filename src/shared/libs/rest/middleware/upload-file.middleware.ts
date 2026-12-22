@@ -4,6 +4,7 @@ import type {NextFunction, Request, RequestHandler, Response} from 'express';
 import multer from 'multer';
 import {extension} from 'mime-types';
 import {nanoid} from 'nanoid';
+import sharp from 'sharp';
 import {StatusCodes} from 'http-status-codes';
 import {HttpError} from '../exception-filter.js';
 import type {Middleware} from './middleware.interface.js';
@@ -31,6 +32,20 @@ export class UploadFileMiddleware implements Middleware {
     }).single(field);
   }
 
+  private async validateImage(file: Express.Multer.File): Promise<void> {
+    try {
+      const image = sharp(file.path, {failOn: 'warning', limitInputPixels: 16_777_216});
+      const {format} = await image.metadata();
+      if (`image/${format}` !== file.mimetype) {
+        throw new HttpError(StatusCodes.BAD_REQUEST, 'Invalid image content');
+      }
+      // Reading metadata alone does not detect truncated or corrupted image data.
+      await image.stats();
+    } catch {
+      throw new HttpError(StatusCodes.BAD_REQUEST, 'Invalid image content');
+    }
+  }
+
   public execute(request: Request, response: Response, next: NextFunction): void {
     this.upload(request, response, (error: unknown) => {
       if (error) {
@@ -56,7 +71,7 @@ export class UploadFileMiddleware implements Middleware {
           cleanup();
         }
       });
-      next();
+      void this.validateImage(request.file).then(() => next(), next);
     });
   }
 }

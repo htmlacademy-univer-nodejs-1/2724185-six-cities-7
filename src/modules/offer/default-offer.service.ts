@@ -10,6 +10,8 @@ import type {UpdateOfferDto} from './dto/update-offer.dto.js';
 import type {OfferDocument, OfferModelType} from './offer.model.js';
 import type {OfferService} from './offer-service.interface.js';
 
+const LATEST_FIRST = {publicationDate: -1, _id: -1} as const;
+
 @injectable()
 export class DefaultOfferService implements OfferService {
   constructor(
@@ -18,31 +20,44 @@ export class DefaultOfferService implements OfferService {
     @inject(Component.UserService) private readonly userService: UserService,
   ) {}
 
-  public async find(): Promise<OfferDocument[]> {
-    return this.offerModel.find().sort({publicationDate: -1}).limit(60).exec();
+  public async find(limit = 60): Promise<OfferDocument[]> {
+    return this.offerModel.find({deletedAt: null}).sort(LATEST_FIRST).limit(limit).exec();
   }
 
   public async findById(id: string): Promise<OfferDocument | null> {
+    return this.offerModel.findOne({_id: id, deletedAt: null}).exec();
+  }
+
+  public async findByIdForDeletion(id: string): Promise<OfferDocument | null> {
     return this.offerModel.findById(id).exec();
   }
 
   public async findPremiumByCity(city: CityName): Promise<OfferDocument[]> {
-    return this.offerModel.find({'city.name': city, isPremium: true}).limit(3).exec();
+    return this.offerModel.find({'city.name': city, isPremium: true, deletedAt: null}).sort(LATEST_FIRST).limit(3).exec();
   }
 
   public async findFavorites(offerIds: Types.ObjectId[]): Promise<OfferDocument[]> {
-    return this.offerModel.find({_id: {$in: offerIds}}).exec();
+    return this.offerModel.find({_id: {$in: offerIds}, deletedAt: null}).exec();
   }
 
-  public async create(data: CreateOfferDto): Promise<OfferDocument> {
-    return this.offerModel.create({...data, commentCount: 0, isFavorite: false, rating: 0});
+  public async create(data: CreateOfferDto, rating = 1): Promise<OfferDocument> {
+    return this.offerModel.create({...data, commentCount: 0, isFavorite: false, rating});
   }
 
   public async updateById(id: string, data: UpdateOfferDto): Promise<OfferDocument | null> {
-    return this.offerModel.findByIdAndUpdate(id, data, {new: true}).exec();
+    return this.offerModel.findOneAndUpdate({_id: id, deletedAt: null}, data, {new: true}).exec();
   }
 
   public async deleteById(id: string): Promise<OfferDocument | null> {
+    // Hide the offer first so a retry can finish cleanup on a standalone MongoDB server.
+    const offer = await this.offerModel.findByIdAndUpdate(id, {$set: {deletedAt: new Date()}}).exec();
+    if (!offer) {
+      return null;
+    }
+    await Promise.all([
+      this.commentModel.deleteMany({offer: offer._id}).exec(),
+      this.userService.removeOfferFromAllFavorites(offer._id),
+    ]);
     return this.offerModel.findByIdAndDelete(id).exec();
   }
 
@@ -54,18 +69,21 @@ export class DefaultOfferService implements OfferService {
     return this.userService.removeFavoriteOffer(userId, offerId);
   }
 
-  public async recalculateRatingAndCommentCount(offerId: string): Promise<void> {
+  public async recalculateRatingAndCommentCount(offerId: Types.ObjectId): Promise<boolean> {
     const [statistics] = await this.commentModel.aggregate<{
       averageRating: number;
       commentCount: number;
     }>([
-      {$match: {offer: new Types.ObjectId(offerId)}},
+      {$match: {offer: offerId}},
       {$group: {_id: '$offer', averageRating: {$avg: '$rating'}, commentCount: {$sum: 1}}},
     ]).exec();
 
-    await this.offerModel.findByIdAndUpdate(offerId, {
-      commentCount: statistics?.commentCount ?? 0,
-      rating: statistics?.averageRating ?? 0,
-    }).exec();
+    const commentCount = statistics?.commentCount ?? 0;
+    // A concurrent request may already have calculated the statistics for a newer set of comments.
+    const updated = await this.offerModel.updateOne(
+      {_id: offerId, deletedAt: null, commentCount: {$lte: commentCount}},
+      {$set: {commentCount, rating: Math.round((statistics?.averageRating ?? 1) * 10) / 10}},
+    ).exec();
+    return updated.matchedCount > 0 || Boolean(await this.offerModel.exists({_id: offerId, deletedAt: null}));
   }
 }

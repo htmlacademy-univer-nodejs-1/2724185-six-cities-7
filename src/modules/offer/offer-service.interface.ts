@@ -7,13 +7,14 @@ import type {UpdateOfferDto} from './dto/update-offer.dto.js';
 import type {OfferDocument} from './offer.model.js';
 
 export interface OfferService extends DocumentFinder<OfferDocument> {
-  find(): Promise<OfferDocument[]>;
+  find(limit?: number): Promise<OfferDocument[]>;
+  findByIdForDeletion(id: string): Promise<OfferDocument | null>;
   findPremiumByCity(city: CityName): Promise<OfferDocument[]>;
   findFavorites(offerIds: Types.ObjectId[]): Promise<OfferDocument[]>;
-  create(data: CreateOfferDto): Promise<OfferDocument>;
+  create(data: CreateOfferDto, rating?: number): Promise<OfferDocument>;
   updateById(id: string, data: UpdateOfferDto): Promise<OfferDocument | null>;
   deleteById(id: string): Promise<OfferDocument | null>;
   addToFavorites(userId: string, offerId: Types.ObjectId): Promise<UserDocument | null>;
   removeFromFavorites(userId: string, offerId: Types.ObjectId): Promise<UserDocument | null>;
-  recalculateRatingAndCommentCount(offerId: string): Promise<void>;
+  recalculateRatingAndCommentCount(offerId: Types.ObjectId): Promise<boolean>;
 }

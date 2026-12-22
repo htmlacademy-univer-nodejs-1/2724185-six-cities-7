@@ -1,4 +1,6 @@
 import {inject, injectable} from 'inversify';
+import {StatusCodes} from 'http-status-codes';
+import {HttpError} from '../../shared/libs/rest/exception-filter.js';
 import {Component} from '../../shared/types/component.js';
 import type {OfferService} from '../offer/offer-service.interface.js';
 import type {CreateCommentDto} from './dto/create-comment.dto.js';
@@ -15,14 +17,17 @@ export class DefaultCommentService implements CommentService {
   public async findByOfferId(offerId: string): Promise<CommentDocument[]> {
     return this.commentModel
       .find({offer: offerId})
-      .sort({publicationDate: -1})
+      .sort({publicationDate: -1, _id: -1})
       .limit(50)
       .exec();
   }
 
   public async create(data: CreateCommentDto): Promise<CommentDocument> {
     const comment = await this.commentModel.create(data);
-    await this.offerService.recalculateRatingAndCommentCount(data.offer.toString());
+    if (!await this.offerService.recalculateRatingAndCommentCount(data.offer)) {
+      await this.commentModel.deleteOne({_id: comment._id}).exec();
+      throw new HttpError(StatusCodes.NOT_FOUND, 'Offer not found');
+    }
 
     return comment;
   }

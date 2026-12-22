@@ -8,6 +8,7 @@ import type {
   UserType,
 } from '../../../types/index.js';
 import {CITY_LOCATIONS, CITY_NAMES} from '../../constants/cities.js';
+import {createOfferSchema, createUserSchema} from '../rest/validation-schemas.js';
 
 const TSV_FIELD_COUNT = 21;
 const HOUSING_TYPES: readonly HousingType[] = ['apartment', 'house', 'room', 'hotel'];
@@ -49,21 +50,11 @@ function parseBoolean(value: string): boolean {
 function parseNumber(value: string, fieldName: string): number {
   const parsedValue = Number(value);
 
-  if (!Number.isFinite(parsedValue)) {
+  if (!value.trim() || !Number.isFinite(parsedValue)) {
     throw new Error(`Поле «${fieldName}» должно быть числом, получено: ${value}`);
   }
 
   return parsedValue;
-}
-
-function parseDate(value: string): Date {
-  const date = new Date(value);
-
-  if (Number.isNaN(date.getTime())) {
-    throw new Error(`Некорректная дата: ${value}`);
-  }
-
-  return date;
 }
 
 function parseOffer(line: string, lineNumber: number): Offer {
@@ -113,28 +104,35 @@ function parseOffer(line: string, lineNumber: number): Offer {
     ...(authorAvatarPath ? {avatarPath: authorAvatarPath} : {}),
   };
 
-  return {
+  const offerFields = {
     title,
     description,
-    publicationDate: parseDate(publicationDate),
+    publicationDate,
     city: {name: cityName, location: CITY_LOCATIONS[cityName]},
     previewImage,
     images: images.split(';'),
     isPremium: parseBoolean(isPremium),
-    isFavorite: parseBoolean(isFavorite),
-    rating: parseNumber(rating, 'Рейтинг'),
     housingType: propertyType,
     roomCount: parseNumber(roomCount, 'Количество комнат'),
     guestCount: parseNumber(guestCount, 'Количество гостей'),
     rentPrice: parseNumber(rentPrice, 'Стоимость аренды'),
     amenities: parsedAmenities,
-    author,
-    commentCount: 0,
     location: {
       latitude: parseNumber(latitude, 'Широта'),
       longitude: parseNumber(longitude, 'Долгота'),
     },
   };
+  const offerRating = parseNumber(rating, 'Рейтинг');
+  const validation = {abortEarly: false, convert: false};
+  const error = createOfferSchema.validate(offerFields, validation).error
+    ?? createUserSchema.validate(author, validation).error;
+  if (error) {
+    throw new Error(error.message);
+  }
+  if (offerRating < 1 || offerRating > 5 || Math.round(offerRating * 10) !== offerRating * 10) {
+    throw new Error('Рейтинг должен быть от 1 до 5 с точностью до одного знака после запятой.');
+  }
+  return {...offerFields, publicationDate: new Date(publicationDate), author, commentCount: 0, isFavorite: parseBoolean(isFavorite), rating: offerRating};
 }
 
 export class TsvFileReader {
@@ -146,16 +144,21 @@ export class TsvFileReader {
     let importedCount = 0;
     let lineNumber = 0;
 
-    for await (const line of lines) {
-      lineNumber++;
+    try {
+      for await (const line of lines) {
+        lineNumber++;
 
-      if (line.trim().length === 0) {
-        continue;
+        if (line.trim().length === 0) {
+          continue;
+        }
+
+        const offer = parseOffer(line, lineNumber);
+        await onOffer?.(offer);
+        importedCount++;
       }
-
-      const offer = parseOffer(line, lineNumber);
-      await onOffer?.(offer);
-      importedCount++;
+    } finally {
+      lines.close();
+      stream.destroy();
     }
 
     return importedCount;

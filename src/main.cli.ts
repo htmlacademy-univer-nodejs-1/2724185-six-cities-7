@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 
 import chalk from 'chalk';
+import dotenv from 'dotenv';
 import 'reflect-metadata';
 import {CliApplication} from './cli/cli-application.js';
 import {GenerateCommand} from './cli/generate.command.js';
@@ -10,6 +11,7 @@ import {VersionCommand} from './cli/version.command.js';
 import {createContainer} from './container.js';
 import {Component} from './shared/types/component.js';
 
+dotenv.config();
 const container = createContainer();
 
 const cliApplication = new CliApplication([

@@ -16,7 +16,7 @@
     "lint": "eslint src/ --ext .ts",
     "compile": "tsc -p tsconfig.json",
     "clean": "rimraf dist",
-    "ts": "ts-node",
+    "ts": "node --loader ts-node/esm",
     "mock:server": "json-server --watch ./mocks/mock-server-data.json --port 3123",
     "test:middleware": "npm run build && node --test tests/middleware.test.mjs"
   },
@@ -39,8 +39,8 @@
   },
   "type": "module",
   "engines": {
-    "node": "^18.0.0",
-    "npm": ">=8"
+    "node": "^26.0.0",
+    "npm": ">=11"
   },
   "dependencies": {
     "axios": "^1.20.0",
@@ -61,6 +61,7 @@
     "multer": "^2.5.0",
     "nanoid": "^5.1.16",
     "pino": "^9.14.0",
-    "reflect-metadata": "^0.2.2"
+    "reflect-metadata": "^0.2.2",
+    "sharp": "^0.35.6"
   }
 }

@@ -21,11 +21,11 @@ export class DefaultUserService implements UserService {
   }
 
   public async findByEmail(email: string): Promise<UserDocument | null> {
-    return this.userModel.findOne({email}).exec();
+    return this.userModel.findOne({email}).collation({locale: 'en', strength: 2}).exec();
   }
 
   public async create(data: CreateUserDto): Promise<UserDocument> {
-    return this.userModel.create({...data, password: hashPassword(data.password), favoriteOffers: []});
+    return this.userModel.create({...data, email: data.email.toLowerCase(), password: hashPassword(data.password), favoriteOffers: []});
   }
 
   public async addFavoriteOffer(userId: string, offerId: Types.ObjectId): Promise<UserDocument | null> {
@@ -42,5 +42,9 @@ export class DefaultUserService implements UserService {
       {$pull: {favoriteOffers: offerId}},
       {new: true},
     ).exec();
+  }
+
+  public async removeOfferFromAllFavorites(offerId: Types.ObjectId): Promise<void> {
+    await this.userModel.updateMany({favoriteOffers: offerId}, {$pull: {favoriteOffers: offerId}}).exec();
   }
 }

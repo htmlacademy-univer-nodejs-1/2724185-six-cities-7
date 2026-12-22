@@ -28,11 +28,12 @@ export class UserController extends Controller {
   ) {
     super();
     const requireAuth = new AuthenticateMiddleware(auth);
+    const optionalAuth = new AuthenticateMiddleware(auth, false);
     this.addRoute({method: 'post', path: '/avatar', handler: this.uploadAvatar, middlewares: [
       requireAuth,
       new UploadFileMiddleware(config.get('uploadDirectory'), 'avatar', ['image/jpeg', 'image/png'], 1024 * 1024),
     ]});
-    this.addRoute({method: 'post', path: '/register', handler: this.create, middlewares: [new ValidateBodyMiddleware(createUserSchema)]});
+    this.addRoute({method: 'post', path: '/register', handler: this.create, middlewares: [optionalAuth, new ValidateBodyMiddleware(createUserSchema)]});
     this.addRoute({method: 'get', path: '/login', handler: this.checkAuth, middlewares: [requireAuth]});
     this.addRoute({method: 'post', path: '/login', handler: this.login, middlewares: [new ValidateBodyMiddleware(loginSchema)]});
   }
@@ -41,7 +42,10 @@ export class UserController extends Controller {
     return plainToInstance(UserRdo, {...user.toObject(), id: user.id}, {excludeExtraneousValues: true});
   }
 
-  private async create(request: Request<ParamsDictionary, unknown, CreateUserDto>, response: Response): Promise<void> {
+  private async create(request: Request<ParamsDictionary, unknown, CreateUserDto>, response: Response<unknown, AuthLocals>): Promise<void> {
+    if (response.locals.user) {
+      throw new HttpError(StatusCodes.FORBIDDEN, 'Registration is available to anonymous clients only');
+    }
     const {name, email, password, avatarPath, type} = request.body;
     if (await this.users.findByEmail(email)) {
       throw new HttpError(StatusCodes.CONFLICT, 'User already exists');

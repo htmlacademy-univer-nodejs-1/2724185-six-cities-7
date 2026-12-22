@@ -19,10 +19,14 @@ export class ImportCommand implements Command {
   ) {}
 
   public async execute(parameters: string[]): Promise<void> {
-    const [filepath, databaseUri] = parameters;
+    const [filepath, ...extra] = parameters;
+    const databaseUri = process.env.DB_URI;
 
-    if (!filepath || !databaseUri) {
-      throw new Error('Использование: --import <filepath> <database-uri>');
+    if (!filepath || extra.length > 0) {
+      throw new Error('Использование: --import <filepath>');
+    }
+    if (!databaseUri?.trim()) {
+      throw new Error('Задайте DB_URI для подключения к MongoDB.');
     }
 
     await this.databaseClient.connect(databaseUri);
@@ -37,10 +41,10 @@ export class ImportCommand implements Command {
     }
   }
 
-  private async saveOffer({author, ...offer}: Offer): Promise<void> {
+  private async saveOffer({author, rating, ...offer}: Offer): Promise<void> {
     const user = await this.userService.findByEmail(author.email)
       ?? await this.userService.create(author);
 
-    await this.offerService.create({...offer, author: user._id});
+    await this.offerService.create({...offer, author: user._id}, rating);
   }
 }

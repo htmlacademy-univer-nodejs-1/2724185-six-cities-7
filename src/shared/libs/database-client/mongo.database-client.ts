@@ -13,6 +13,12 @@ export class MongoDatabaseClient implements DatabaseClient {
   public async connect(uri: string): Promise<void> {
     this.logger.info('Попытка подключения к MongoDB.');
     await mongoose.connect(uri);
+    try {
+      await Promise.all(Object.values(mongoose.models).map((model) => model.init()));
+    } catch (error) {
+      await mongoose.disconnect();
+      throw error;
+    }
     this.logger.info('Соединение с MongoDB установлено.');
   }
 

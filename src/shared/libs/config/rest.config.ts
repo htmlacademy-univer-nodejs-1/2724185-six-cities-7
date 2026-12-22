@@ -7,9 +7,7 @@ import type {Config} from './config.interface.js';
 export type RestConfigSchema = {
   uploadDirectory: string;
   port: number;
-  dbHost: string;
   dbUri: string;
-  salt: string;
   jwtSecret: string;
 };
 
@@ -22,7 +20,7 @@ const schema: Schema<RestConfigSchema> = {
       }
     },
     env: 'UPLOAD_DIRECTORY',
-    default: 'uploads',
+    default: null,
   },
   port: {
     doc: 'Порт REST API сервера',
@@ -30,17 +28,15 @@ const schema: Schema<RestConfigSchema> = {
     env: 'PORT',
     default: null,
   },
-  dbHost: {
-    doc: 'IP-адрес сервера базы данных',
-    format: 'ipaddress',
-    env: 'DB_HOST',
-    default: null,
-  },
   dbUri: {
     doc: 'URI подключения к MongoDB',
-    format: String,
+    format: (value: string): void => {
+      if (typeof value !== 'string' || !/^mongodb(?:\+srv)?:\/\/\S+$/.test(value)) {
+        throw new Error('DB_URI должен содержать строку подключения к MongoDB.');
+      }
+    },
     env: 'DB_URI',
-    default: 'mongodb://admin:test@127.0.0.1:27017/six-cities?authSource=admin',
+    default: null,
     sensitive: true,
   },
   jwtSecret: {
@@ -51,17 +47,6 @@ const schema: Schema<RestConfigSchema> = {
       }
     },
     env: 'JWT_SECRET',
-    default: null,
-    sensitive: true,
-  },
-  salt: {
-    doc: 'Соль для хеширования паролей',
-    format: (value: string): void => {
-      if (typeof value !== 'string' || value.trim().length === 0) {
-        throw new Error('Соль не должна быть пустой.');
-      }
-    },
-    env: 'SALT',
     default: null,
     sensitive: true,
   },

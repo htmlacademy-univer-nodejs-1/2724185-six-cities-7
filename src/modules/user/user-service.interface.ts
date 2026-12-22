@@ -9,4 +9,5 @@ export interface UserService extends DocumentFinder<UserDocument> {
   create(data: CreateUserDto): Promise<UserDocument>;
   addFavoriteOffer(userId: string, offerId: Types.ObjectId): Promise<UserDocument | null>;
   removeFavoriteOffer(userId: string, offerId: Types.ObjectId): Promise<UserDocument | null>;
+  removeOfferFromAllFavorites(offerId: Types.ObjectId): Promise<void>;
 }

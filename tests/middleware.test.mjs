@@ -1,7 +1,7 @@
 import 'reflect-metadata';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {mkdtemp, readFile, readdir, rm} from 'node:fs/promises';
+import {mkdtemp, readFile, readdir, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import express from 'express';
@@ -11,8 +11,11 @@ import {CommentController} from '../dist/modules/comment/comment.controller.js';
 import {DocumentExistsMiddleware} from '../dist/shared/libs/rest/middleware/document-exists.middleware.js';
 import {AuthService} from '../dist/shared/libs/auth/auth.service.js';
 import {createExceptionFilter} from '../dist/shared/libs/rest/exception-filter.js';
+import {TsvFileReader} from '../dist/shared/libs/file-reader/tsv-file-reader.js';
+import {updateOfferSchema} from '../dist/shared/libs/rest/validation-schemas.js';
 
 const jpeg = await readFile(new URL('../markup/img/avatar-max.jpg', import.meta.url));
+const png = await readFile(new URL('../markup/img/no-places.png', import.meta.url));
 const userId = '000000000000000000000002';
 const missingId = '000000000000000000000003';
 const user = {id: userId, name: 'Test', email: 'test@example.com', type: 'regular', toObject() {return {...this};}};
@@ -26,7 +29,8 @@ async function start(app) {
 
 function form(type = 'image/jpeg', size, field = 'avatar') {
   const data = new FormData();
-  data.set(field, new Blob([size === undefined ? jpeg : new Uint8Array(size)], {type}), '../../original.png');
+  const image = type === 'image/png' ? png : jpeg;
+  data.set(field, new Blob([size === undefined ? image : new Uint8Array(size)], {type}), '../../original.png');
   return data;
 }
 
@@ -71,8 +75,23 @@ test('avatar upload, static download, validation, authorization and cleanup', as
     assert.equal(otherResult.status, 200);
     assert.equal((await otherResult.json()).id, missingId);
     assert.equal(user.avatarPath, result.avatarPath);
+    const invalidImage = new FormData();
+    invalidImage.set('avatar', new Blob(['not a JPEG'], {type: 'image/jpeg'}), 'fake.jpg');
+    const invalidImages = [
+      [jpeg.subarray(0, 3), 'image/jpeg'],
+      [jpeg.subarray(0, jpeg.length - 2), 'image/jpeg'],
+      [png.subarray(0, 8), 'image/png'],
+      [png.subarray(0, Math.floor(png.length / 2)), 'image/png'],
+      [png, 'image/jpeg'],
+    ];
+    for (const [bytes, type] of invalidImages) {
+      const body = new FormData();
+      body.set('avatar', new Blob([bytes], {type}), 'corrupted-image');
+      assert.equal((await upload(body)).status, 400);
+    }
     for (const [body, status] of [
       [form('text/html'), 400],
+      [invalidImage, 400],
       [form('image/jpeg', 1024 * 1024 + 1), 413],
       [form('image/jpeg', 10, 'wrong'), 400],
       [new FormData(), 400],
@@ -97,7 +116,8 @@ test('avatar upload, static download, validation, authorization and cleanup', as
 
 test('offer and comment routes check existence after input validation', async () => {
   let reads = 0;
-  const offers = {async findById() {reads++; return null;}};
+  const findById = async () => {reads++; return null;};
+  const offers = {findById, findByIdForDeletion: findById};
   const auth = new AuthService({get() {return 'test-secret';}}, {async findById() {return user;}});
   const headers = {'Content-Type': 'application/json', Authorization: `Bearer ${await auth.createToken(userId)}`};
   const app = express();
@@ -118,7 +138,11 @@ test('offer and comment routes check existence after input validation', async ()
       assert.equal(response.status, 404, `${method} ${suffix}: ${await response.text()}`);
     }
     assert.equal(reads, 7);
-    for (const [id, body] of [['invalid', {title: 'Updated offer title'}], [missingId, {rentPrice: -1}]]) {
+    for (const [id, body] of [
+      ['invalid', {title: 'Updated offer title'}],
+      [missingId, {rentPrice: -1}],
+      [missingId, {publicationDate: '2025-02-31T12:00:00Z'}],
+    ]) {
       assert.equal((await fetch(`${server.url}/api/offers/${id}`, {
         method: 'PATCH', headers, body: JSON.stringify(body),
       })).status, 400);
@@ -126,6 +150,43 @@ test('offer and comment routes check existence after input validation', async ()
     assert.equal(reads, 7);
   } finally {
     await server.close();
+  }
+});
+
+test('publication date validation rejects calendar overflow in REST requests and TSV import', async () => {
+  const invalidDates = [
+    '2025-02-31T12:00:00Z',
+    '2025-02-29T12:00:00Z',
+    '2024-04-31T12:00:00+05:00',
+    '2024-01-01T24:00:00Z',
+  ];
+  const validDates = [
+    '2024-02-29T12:00:00Z',
+    '2024-02-29T23:59:59.123-05:00',
+    '2025-04-30T12:00:00+05:00',
+  ];
+  const directory = await mkdtemp(join(tmpdir(), 'six-cities-date-'));
+  const filepath = join(directory, 'offer.tsv');
+  const [line] = (await readFile(new URL('../mocks/mock-data.tsv', import.meta.url), 'utf8')).split('\n');
+  const fields = line.split('\t');
+  try {
+    for (const publicationDate of invalidDates) {
+      assert.ok(updateOfferSchema.validate({publicationDate}, {convert: false}).error, publicationDate);
+      fields[2] = publicationDate;
+      await writeFile(filepath, fields.join('\t'));
+      await assert.rejects(new TsvFileReader(filepath).read());
+    }
+    for (const publicationDate of validDates) {
+      assert.equal(updateOfferSchema.validate({publicationDate}, {convert: false}).error, undefined);
+      fields[2] = publicationDate;
+      await writeFile(filepath, fields.join('\t'));
+      const count = await new TsvFileReader(filepath).read(async (offer) => {
+        assert.equal(offer.publicationDate.toISOString(), new Date(publicationDate).toISOString());
+      });
+      assert.equal(count, 1);
+    }
+  } finally {
+    await rm(directory, {recursive: true, force: true});
   }
 });
 
@@ -143,4 +204,33 @@ test('document middleware passes the fetched document to the handler without a s
   assert.equal(reads, 1);
   assert.equal(nextCalls, 1);
   assert.equal(response.locals.userId, user);
+});
+
+test('offer list accepts an explicit limit and returns the fields required for a list item', async () => {
+  const requestedLimits = [];
+  const listing = {
+    id: missingId, title: 'An apartment in Paris', city: {name: 'Paris'},
+    rating: 0, description: 'Full description omitted from the list',
+    toObject() {return {...this};},
+  };
+  const offers = {async find(limit) {requestedLimits.push(limit); return [listing];}};
+  const app = express();
+  app.use('/api/offers', new OfferController(offers, {}, {}).router);
+  app.use(createExceptionFilter(logger));
+  const server = await start(app);
+  try {
+    const url = `${server.url}/api/offers`;
+    const explicit = await fetch(`${url}?limit=75`);
+    assert.equal(explicit.status, 200);
+    const [item] = await explicit.json();
+    assert.equal(item.id, missingId);
+    assert.equal(item.rating, 1);
+    assert.equal(item.isFavorite, false);
+    assert.equal(item.description, undefined);
+    assert.equal((await fetch(url)).status, 200);
+    assert.equal((await fetch(`${url}?limit=2&limit=3`)).status, 400);
+    assert.deepEqual(requestedLimits, [75, undefined]);
+  } finally {
+    await server.close();
+  }
 });
