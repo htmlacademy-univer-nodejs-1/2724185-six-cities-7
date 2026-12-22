@@ -57,16 +57,6 @@ function parseNumber(value: string, fieldName: string): number {
   return parsedValue;
 }
 
-function parseDate(value: string): Date {
-  const date = new Date(value);
-
-  if (Number.isNaN(date.getTime())) {
-    throw new Error(`Некорректная дата: ${value}`);
-  }
-
-  return date;
-}
-
 function parseOffer(line: string, lineNumber: number): Offer {
   const fields = line.split('\t');
 
@@ -117,7 +107,7 @@ function parseOffer(line: string, lineNumber: number): Offer {
   const offerFields = {
     title,
     description,
-    publicationDate: parseDate(publicationDate),
+    publicationDate,
     city: {name: cityName, location: CITY_LOCATIONS[cityName]},
     previewImage,
     images: images.split(';'),
@@ -134,7 +124,7 @@ function parseOffer(line: string, lineNumber: number): Offer {
   };
   const offerRating = parseNumber(rating, 'Рейтинг');
   const validation = {abortEarly: false, convert: false};
-  const error = createOfferSchema.validate({...offerFields, publicationDate: offerFields.publicationDate.toISOString()}, validation).error
+  const error = createOfferSchema.validate(offerFields, validation).error
     ?? createUserSchema.validate(author, validation).error;
   if (error) {
     throw new Error(error.message);
@@ -142,7 +132,7 @@ function parseOffer(line: string, lineNumber: number): Offer {
   if (offerRating < 1 || offerRating > 5 || Math.round(offerRating * 10) !== offerRating * 10) {
     throw new Error('Рейтинг должен быть от 1 до 5 с точностью до одного знака после запятой.');
   }
-  return {...offerFields, author, commentCount: 0, isFavorite: parseBoolean(isFavorite), rating: offerRating};
+  return {...offerFields, publicationDate: new Date(publicationDate), author, commentCount: 0, isFavorite: parseBoolean(isFavorite), rating: offerRating};
 }
 
 export class TsvFileReader {

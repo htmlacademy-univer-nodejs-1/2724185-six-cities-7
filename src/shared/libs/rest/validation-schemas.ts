@@ -16,7 +16,16 @@ const city = Joi.object({name: cityName.required(), location: location.required(
     return value;
   });
 const imageUrl = Joi.string().uri({scheme: ['http', 'https']});
-const publicationDate = Joi.string().isoDate().pattern(/T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/i);
+const publicationDate = Joi.string().strict().isoDate()
+  .pattern(/^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/i)
+  .custom((value: string, helpers) => {
+    const calendarDate = value.slice(0, 10);
+    const date = new Date(`${calendarDate}T00:00:00Z`);
+    if (!Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== calendarDate) {
+      return helpers.message({custom: 'Invalid publication date'});
+    }
+    return value;
+  });
 const password = Joi.string().min(6).max(12);
 const offerFields = {
   title: Joi.string().min(10).max(100),

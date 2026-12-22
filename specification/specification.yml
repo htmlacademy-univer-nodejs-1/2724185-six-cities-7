@@ -290,7 +290,7 @@ paths:
                 avatar:
                   type: string
                   format: binary
-                  description: JPEG или PNG, не более 1 МБ.
+                  description: JPEG или PNG, не более 1 МБ и 16777216 пикселей.
             encoding:
               avatar:
                 contentType: image/jpeg, image/png

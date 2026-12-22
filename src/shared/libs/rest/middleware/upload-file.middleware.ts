@@ -1,9 +1,10 @@
-import {open, unlink} from 'node:fs/promises';
+import {unlink} from 'node:fs/promises';
 import {resolve} from 'node:path';
 import type {NextFunction, Request, RequestHandler, Response} from 'express';
 import multer from 'multer';
 import {extension} from 'mime-types';
 import {nanoid} from 'nanoid';
+import sharp from 'sharp';
 import {StatusCodes} from 'http-status-codes';
 import {HttpError} from '../exception-filter.js';
 import type {Middleware} from './middleware.interface.js';
@@ -32,23 +33,16 @@ export class UploadFileMiddleware implements Middleware {
   }
 
   private async validateImage(file: Express.Multer.File): Promise<void> {
-    const signatures: Record<string, Buffer | undefined> = {
-      'image/jpeg': Buffer.from([0xff, 0xd8, 0xff]),
-      'image/png': Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
-    };
-    const signature = signatures[file.mimetype];
-    if (!signature) {
-      throw new HttpError(StatusCodes.BAD_REQUEST, 'Unsupported file type');
-    }
-    const handle = await open(file.path);
     try {
-      const header = Buffer.alloc(signature.length);
-      const {bytesRead} = await handle.read(header, 0, header.length, 0);
-      if (bytesRead !== signature.length || !header.equals(signature)) {
+      const image = sharp(file.path, {failOn: 'warning', limitInputPixels: 16_777_216});
+      const {format} = await image.metadata();
+      if (`image/${format}` !== file.mimetype) {
         throw new HttpError(StatusCodes.BAD_REQUEST, 'Invalid image content');
       }
-    } finally {
-      await handle.close();
+      // Reading metadata alone does not detect truncated or corrupted image data.
+      await image.stats();
+    } catch {
+      throw new HttpError(StatusCodes.BAD_REQUEST, 'Invalid image content');
     }
   }
 

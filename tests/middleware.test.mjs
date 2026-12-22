@@ -1,7 +1,7 @@
 import 'reflect-metadata';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {mkdtemp, readFile, readdir, rm} from 'node:fs/promises';
+import {mkdtemp, readFile, readdir, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import express from 'express';
@@ -11,6 +11,8 @@ import {CommentController} from '../dist/modules/comment/comment.controller.js';
 import {DocumentExistsMiddleware} from '../dist/shared/libs/rest/middleware/document-exists.middleware.js';
 import {AuthService} from '../dist/shared/libs/auth/auth.service.js';
 import {createExceptionFilter} from '../dist/shared/libs/rest/exception-filter.js';
+import {TsvFileReader} from '../dist/shared/libs/file-reader/tsv-file-reader.js';
+import {updateOfferSchema} from '../dist/shared/libs/rest/validation-schemas.js';
 
 const jpeg = await readFile(new URL('../markup/img/avatar-max.jpg', import.meta.url));
 const png = await readFile(new URL('../markup/img/no-places.png', import.meta.url));
@@ -75,6 +77,18 @@ test('avatar upload, static download, validation, authorization and cleanup', as
     assert.equal(user.avatarPath, result.avatarPath);
     const invalidImage = new FormData();
     invalidImage.set('avatar', new Blob(['not a JPEG'], {type: 'image/jpeg'}), 'fake.jpg');
+    const invalidImages = [
+      [jpeg.subarray(0, 3), 'image/jpeg'],
+      [jpeg.subarray(0, jpeg.length - 2), 'image/jpeg'],
+      [png.subarray(0, 8), 'image/png'],
+      [png.subarray(0, Math.floor(png.length / 2)), 'image/png'],
+      [png, 'image/jpeg'],
+    ];
+    for (const [bytes, type] of invalidImages) {
+      const body = new FormData();
+      body.set('avatar', new Blob([bytes], {type}), 'corrupted-image');
+      assert.equal((await upload(body)).status, 400);
+    }
     for (const [body, status] of [
       [form('text/html'), 400],
       [invalidImage, 400],
@@ -124,7 +138,11 @@ test('offer and comment routes check existence after input validation', async ()
       assert.equal(response.status, 404, `${method} ${suffix}: ${await response.text()}`);
     }
     assert.equal(reads, 7);
-    for (const [id, body] of [['invalid', {title: 'Updated offer title'}], [missingId, {rentPrice: -1}]]) {
+    for (const [id, body] of [
+      ['invalid', {title: 'Updated offer title'}],
+      [missingId, {rentPrice: -1}],
+      [missingId, {publicationDate: '2025-02-31T12:00:00Z'}],
+    ]) {
       assert.equal((await fetch(`${server.url}/api/offers/${id}`, {
         method: 'PATCH', headers, body: JSON.stringify(body),
       })).status, 400);
@@ -132,6 +150,43 @@ test('offer and comment routes check existence after input validation', async ()
     assert.equal(reads, 7);
   } finally {
     await server.close();
+  }
+});
+
+test('publication date validation rejects calendar overflow in REST requests and TSV import', async () => {
+  const invalidDates = [
+    '2025-02-31T12:00:00Z',
+    '2025-02-29T12:00:00Z',
+    '2024-04-31T12:00:00+05:00',
+    '2024-01-01T24:00:00Z',
+  ];
+  const validDates = [
+    '2024-02-29T12:00:00Z',
+    '2024-02-29T23:59:59.123-05:00',
+    '2025-04-30T12:00:00+05:00',
+  ];
+  const directory = await mkdtemp(join(tmpdir(), 'six-cities-date-'));
+  const filepath = join(directory, 'offer.tsv');
+  const [line] = (await readFile(new URL('../mocks/mock-data.tsv', import.meta.url), 'utf8')).split('\n');
+  const fields = line.split('\t');
+  try {
+    for (const publicationDate of invalidDates) {
+      assert.ok(updateOfferSchema.validate({publicationDate}, {convert: false}).error, publicationDate);
+      fields[2] = publicationDate;
+      await writeFile(filepath, fields.join('\t'));
+      await assert.rejects(new TsvFileReader(filepath).read());
+    }
+    for (const publicationDate of validDates) {
+      assert.equal(updateOfferSchema.validate({publicationDate}, {convert: false}).error, undefined);
+      fields[2] = publicationDate;
+      await writeFile(filepath, fields.join('\t'));
+      const count = await new TsvFileReader(filepath).read(async (offer) => {
+        assert.equal(offer.publicationDate.toISOString(), new Date(publicationDate).toISOString());
+      });
+      assert.equal(count, 1);
+    }
+  } finally {
+    await rm(directory, {recursive: true, force: true});
   }
 });
 
